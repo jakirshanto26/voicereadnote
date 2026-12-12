@@ -55,9 +55,7 @@ input[type="range"] { width: 100%; margin-top: 6px; cursor: pointer; }
 <textarea id="textToRead" rows="5" placeholder="এখানে বাংলা লেখা লিখুন বা পেস্ট করুন..."></textarea>
 
 <label>কণ্ঠ (Voice) নির্বাচন করুন:</label>
-<select id="voiceSelect">
-<option value="default">ডিফল্ট বাংলা ভয়েস (অটো)</option>
-</select>
+<select id="voiceSelect"></select>
 
 <div class="slider-box">
 <div class="slider-label">
@@ -89,7 +87,7 @@ const savedUrl = localStorage.getItem("gas_web_app_url");
 if (savedUrl) {
 document.getElementById("scriptUrlInput").value = savedUrl;
 }
-populateVoices();
+loadVoicesWithRetry();
 };
 
 function saveScriptUrl() {
@@ -171,7 +169,7 @@ document.getElementById("micBtn").innerText = "🎤 কথা বলা শু�
 recognition.start();
 }
 
-// --- ২. উন্নত টেক্সট টু স্পিচ (Pause / Resume ট্র্যাকারসহ) ---
+// --- ২. টেক্সট টু স্পিচ (সব ভয়েস লোড ও বাংলা ভয়েস প্রাধান্য) ---
 function updateSliderText() {
 document.getElementById('rateValue').innerText = document.getElementById('rateSlider').value + 'x';
 document.getElementById('pitchValue').innerText = document.getElementById('pitchSlider').value;
@@ -184,37 +182,104 @@ let currentIndex = 0;
 let isPaused = false;
 let isStopped = true;
 
+function isBanglaVoice(voice) {
+const lang = (voice.lang || "").toLowerCase();
+const name = (voice.name || "").toLowerCase();
+return (
+lang.includes("bn") ||
+name.includes("bengali") ||
+name.includes("bangla") ||
+name.includes("pradeep") ||
+name.includes("bashkar") ||
+name.includes("tanishaa") ||
+name.includes("nabanita")
+);
+}
+
 function populateVoices() {
 if (!synth) return;
-voices = synth.getVoices();
+const allVoices = synth.getVoices();
+if (!allVoices || allVoices.length === 0) return;
+
+voices = allVoices;
 const voiceSelect = document.getElementById('voiceSelect');
-let bnVoices = voices.filter(v => v.lang.toLowerCase().includes('bn') || v.name.toLowerCase().includes('bengali') || v.name.toLowerCase().includes('bangla'));
-
-if (bnVoices.length > 0) {
+const previousSelection = voiceSelect.value;
 voiceSelect.innerHTML = '';
-bnVoices.forEach((voice) => {
-let option = document.createElement('option');
-let label = voice.name;
-if (label.toLowerCase().includes('male') || label.includes('Pradeep') || label.includes('Bashkar')) label += " (পুরুষ)";
-if (label.toLowerCase().includes('female') || label.includes('Tanishaa') || label.includes('Nabanita')) label += " (নারী)";
-option.textContent = label;
-option.value = voice.name;
+
+// বাংলা ভয়েসগুলো আগে সাজানো, এরপর বাকি ভয়েসগুলোও রাখা
+const banglaList = voices.filter(v => isBanglaVoice(v));
+const otherList = voices.filter(v => !isBanglaVoice(v));
+const orderedVoices = [...banglaList, ...otherList];
+
+let defaultBanglaIndex = 0;
+
+orderedVoices.forEach((voice, idx) => {
+const option = document.createElement('option');
+const lowerName = (voice.name || "").toLowerCase();
+const isBn = isBanglaVoice(voice);
+
+let tag = isBn ? "🇧🇩 বাংলা" : "🌐 অন্যান্য";
+if (lowerName.includes("male") || lowerName.includes("pradeep") || lowerName.includes("bashkar")) {
+tag += " - পুরুষ";
+} else if (lowerName.includes("female") || lowerName.includes("tanishaa") || lowerName.includes("nabanita")) {
+tag += " - নারী";
+}
+
+option.textContent = `${voice.name} (${tag})`;
+option.value = voice.voiceURI || voice.name;
 voiceSelect.appendChild(option);
+
+if (isBn && defaultBanglaIndex === 0) {
+defaultBanglaIndex = idx;
+}
 });
+
+if (previousSelection && Array.from(voiceSelect.options).some(o => o.value === previousSelection)) {
+voiceSelect.value = previousSelection;
+} else if (banglaList.length > 0) {
+voiceSelect.selectedIndex = defaultBanglaIndex;
 }
 }
 
+function loadVoicesWithRetry() {
+populateVoices();
 if (synth && synth.onvoiceschanged !== undefined) {
 synth.onvoiceschanged = populateVoices;
+}
+// Edge/Chrome-এ ভয়েস দেরিতে লোড হলে কয়েকবার চেক করবে
+let tries = 0;
+const timer = setInterval(() => {
+populateVoices();
+tries++;
+if ((voices && voices.length > 0) || tries >= 10) {
+clearInterval(timer);
+}
+}, 300);
+}
+
+function getSelectedVoiceObj() {
+const selectedVal = document.getElementById('voiceSelect').value;
+if (!selectedVal) return null;
+return voices.find(v => (v.voiceURI || v.name) === selectedVal) || null;
+}
+
+// ইংরেজি শব্দ থাকলে বাংলা উচ্চারণের জন্য হালকা পরিষ্কার করা
+function cleanTextForBanglaSpeech(text) {
+return text
+.replace(/https?:\/\/\S+/g, " লিংক ")
+.replace(/\s+/g, " ")
+.trim();
 }
 
 function startNewReading() {
 stopSpeaking();
-let text = document.getElementById('textToRead').value.trim();
-if (!text) return showStatus("ttsStatus", "⚠️ বক্সে কিছু বাংলা টেক্সট দিন।", "error");
+loadVoicesWithRetry();
 
-// দাঁড়ি, প্রশ্নবোধক, বিস্ময়সূচক বা নতুন লাইন অনুযায়ী বাক্যে ভাগ করা
-let rawSentences = text.match(/[^।!?\n]+[।!?\n]*/g) || [text];
+let rawText = document.getElementById('textToRead').value.trim();
+if (!rawText) return showStatus("ttsStatus", "⚠️ বক্সে কিছু বাংলা টেক্সট দিন।", "error");
+
+let cleanedText = cleanTextForBanglaSpeech(rawText);
+let rawSentences = cleanedText.match(/[^।!?\n]+[।!?\n]*/g) || [cleanedText];
 sentenceQueue = rawSentences.map(s => s.trim()).filter(s => s.length > 0);
 currentIndex = 0;
 isPaused = false;
@@ -236,11 +301,14 @@ return;
 showStatus("ttsStatus", `🔊 পড়া হচ্ছে... (বাক্য ${currentIndex + 1} / ${sentenceQueue.length})`, "info");
 
 let utterance = new SpeechSynthesisUtterance(sentenceQueue[currentIndex]);
-utterance.lang = 'bn-BD';
+let selectedVoice = getSelectedVoiceObj();
 
-let selectedName = document.getElementById('voiceSelect').value;
-let selectedVoice = voices.find(v => v.name === selectedName);
-if (selectedVoice) utterance.voice = selectedVoice;
+if (selectedVoice) {
+utterance.voice = selectedVoice;
+utterance.lang = selectedVoice.lang || 'bn-BD';
+} else {
+utterance.lang = 'bn-BD';
+}
 
 utterance.rate = parseFloat(document.getElementById('rateSlider').value);
 utterance.pitch = parseFloat(document.getElementById('pitchSlider').value);
@@ -266,13 +334,11 @@ if (isStopped) return;
 const btn = document.getElementById('pauseBtn');
 
 if (!isPaused) {
-// বিরতি দেওয়া হচ্ছে
 isPaused = true;
-synth.cancel(); // চলমান বাক্যটি থামিয়ে দেবে, কিন্তু currentIndex মনে রাখবে
+synth.cancel();
 btn.innerText = "▶ চালু করুন (Resume)";
 showStatus("ttsStatus", `⏸ বিরতি দেওয়া হয়েছে (বাক্য ${currentIndex + 1}-এ থেমে আছে)`, "info");
 } else {
-// ঠিক যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হবে
 isPaused = false;
 btn.innerText = "⏸ বিরতি (Pause)";
 speakNextSentence();
@@ -283,7 +349,7 @@ function stopSpeaking() {
 isStopped = true;
 isPaused = false;
 currentIndex = 0;
-synth.cancel();
+if (synth) synth.cancel();
 document.getElementById('pauseBtn').innerText = "⏸ বিরতি (Pause)";
 document.getElementById('ttsStatus').style.display = "none";
 }
