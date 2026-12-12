@@ -27,7 +27,7 @@ input[type="range"] { width: 100%; margin-top: 6px; cursor: pointer; }
 </head>
 <body>
 
-<!-- সেকশন ০: Apps Script URL সেটআপ (একবার সেভ করলেই ব্রাউজারে জমা থাকবে) -->
+<!-- সেকশন ০: Apps Script URL সেটআপ -->
 <div class="card setup-box">
 <h3>⚙️ শিট কানেকশন সেটআপ</h3>
 <label style="font-size: 13px;">আপনার Google Apps Script Web App URL পেস্ট করুন:</label>
@@ -75,7 +75,7 @@ input[type="range"] { width: 100%; margin-top: 6px; cursor: pointer; }
 <input type="range" id="pitchSlider" min="0.5" max="1.5" step="0.1" value="1.0" oninput="updateSliderText()">
 </div>
 
-<button onclick="speakText()">🔊 শোনা শুরু করুন</button>
+<button onclick="startNewReading()">🔊 শোনা শুরু করুন</button>
 <div class="btn-group">
 <button class="pause" id="pauseBtn" onclick="togglePause()">⏸ বিরতি (Pause)</button>
 <button class="stop" onclick="stopSpeaking()">⏹ থামুন (Stop)</button>
@@ -84,7 +84,6 @@ input[type="range"] { width: 100%; margin-top: 6px; cursor: pointer; }
 </div>
 
 <script>
-// ব্রাউজার মেমোরি থেকে সেভ করা URL লোড করা
 window.onload = function() {
 const savedUrl = localStorage.getItem("gas_web_app_url");
 if (savedUrl) {
@@ -172,7 +171,7 @@ document.getElementById("micBtn").innerText = "🎤 কথা বলা শু�
 recognition.start();
 }
 
-// --- ২. স্লাইডার ও ভয়েস ---
+// --- ২. উন্নত টেক্সট টু স্পিচ (Pause / Resume ট্র্যাকারসহ) ---
 function updateSliderText() {
 document.getElementById('rateValue').innerText = document.getElementById('rateSlider').value + 'x';
 document.getElementById('pitchValue').innerText = document.getElementById('pitchSlider').value;
@@ -180,6 +179,10 @@ document.getElementById('pitchValue').innerText = document.getElementById('pitch
 
 let synth = window.speechSynthesis;
 let voices = [];
+let sentenceQueue = [];
+let currentIndex = 0;
+let isPaused = false;
+let isStopped = true;
 
 function populateVoices() {
 if (!synth) return;
@@ -205,49 +208,84 @@ if (synth && synth.onvoiceschanged !== undefined) {
 synth.onvoiceschanged = populateVoices;
 }
 
-function speakText() {
+function startNewReading() {
 stopSpeaking();
 let text = document.getElementById('textToRead').value.trim();
 if (!text) return showStatus("ttsStatus", "⚠️ বক্সে কিছু বাংলা টেক্সট দিন।", "error");
 
-showStatus("ttsStatus", "🔊 পড়া হচ্ছে...", "info");
-let sentences = text.match(/[^।!?]+[।!?]*/g) || [text];
+// দাঁড়ি, প্রশ্নবোধক, বিস্ময়সূচক বা নতুন লাইন অনুযায়ী বাক্যে ভাগ করা
+let rawSentences = text.match(/[^।!?\n]+[।!?\n]*/g) || [text];
+sentenceQueue = rawSentences.map(s => s.trim()).filter(s => s.length > 0);
+currentIndex = 0;
+isPaused = false;
+isStopped = false;
+document.getElementById('pauseBtn').innerText = "⏸ বিরতি (Pause)";
+
+speakNextSentence();
+}
+
+function speakNextSentence() {
+if (isStopped || isPaused) return;
+
+if (currentIndex >= sentenceQueue.length) {
+isStopped = true;
+showStatus("ttsStatus", "✅ পড়া শেষ হয়েছে।", "success");
+return;
+}
+
+showStatus("ttsStatus", `🔊 পড়া হচ্ছে... (বাক্য ${currentIndex + 1} / ${sentenceQueue.length})`, "info");
+
+let utterance = new SpeechSynthesisUtterance(sentenceQueue[currentIndex]);
+utterance.lang = 'bn-BD';
+
 let selectedName = document.getElementById('voiceSelect').value;
 let selectedVoice = voices.find(v => v.name === selectedName);
-let rate = parseFloat(document.getElementById('rateSlider').value);
-let pitch = parseFloat(document.getElementById('pitchSlider').value);
-
-sentences.forEach((sentence, idx) => {
-if (sentence.trim().length > 0) {
-let utterance = new SpeechSynthesisUtterance(sentence.trim());
-utterance.lang = 'bn-BD';
 if (selectedVoice) utterance.voice = selectedVoice;
-utterance.rate = rate;
-utterance.pitch = pitch;
-if (idx === sentences.length - 1) {
-utterance.onend = () => showStatus("ttsStatus", "✅ পড়া শেষ হয়েছে।", "success");
+
+utterance.rate = parseFloat(document.getElementById('rateSlider').value);
+utterance.pitch = parseFloat(document.getElementById('pitchSlider').value);
+
+utterance.onend = function() {
+if (!isPaused && !isStopped) {
+currentIndex++;
+speakNextSentence();
 }
+};
+
+utterance.onerror = function(e) {
+if (e.error !== 'interrupted' && e.error !== 'canceled') {
+showStatus("ttsStatus", "❌ ত্রুটি: " + e.error, "error");
+}
+};
+
 synth.speak(utterance);
-}
-});
 }
 
 function togglePause() {
+if (isStopped) return;
 const btn = document.getElementById('pauseBtn');
-if (synth.speaking && !synth.paused) {
-synth.pause();
+
+if (!isPaused) {
+// বিরতি দেওয়া হচ্ছে
+isPaused = true;
+synth.cancel(); // চলমান বাক্যটি থামিয়ে দেবে, কিন্তু currentIndex মনে রাখবে
 btn.innerText = "▶ চালু করুন (Resume)";
-} else if (synth.paused) {
-synth.resume();
+showStatus("ttsStatus", `⏸ বিরতি দেওয়া হয়েছে (বাক্য ${currentIndex + 1}-এ থেমে আছে)`, "info");
+} else {
+// ঠিক যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হবে
+isPaused = false;
 btn.innerText = "⏸ বিরতি (Pause)";
+speakNextSentence();
 }
 }
 
 function stopSpeaking() {
-if (synth && (synth.speaking || synth.paused)) {
+isStopped = true;
+isPaused = false;
+currentIndex = 0;
 synth.cancel();
 document.getElementById('pauseBtn').innerText = "⏸ বিরতি (Pause)";
-}
+document.getElementById('ttsStatus').style.display = "none";
 }
 
 // --- ৩. PDF আপলোড ---
